@@ -1,0 +1,108 @@
+# =============================================================================
+# NEBULA · Cloudflare Pages 项目配置参考
+# 形态：SvelteKit + @sveltejs/adapter-cloudflare 部署到 Pages + Pages Functions
+# -----------------------------------------------------------------------------
+# 放置位置：SvelteKit 工程根目录（与 package.json 同级）。本文件是参考交付物，
+# 复制到目标工程后按注释逐项填写即可。
+# 配好本文件后，部署统一执行：
+#   npx wrangler pages deploy
+# （wrangler 会读取本文件，不再需要 --project-name / --outdir 参数。）
+# =============================================================================
+
+# 项目名：决定默认域名 <name>.<账户子域>.pages.dev；
+# pages secret 注入、部署都以这个名字为准。
+name = "nebula-chat"
+
+# 构建产物目录：vite build 时 adapter-cloudflare 会把
+#   - 静态资源（前端页面，由 Pages CDN 直接分发，不消耗 Functions 额度）
+#   - _worker.js（服务端：SvelteKit 的 +server.ts / hooks.server.ts 全部逻辑，
+#     即 Pages Functions，消耗每天 10 万次免费请求额度）
+# 输出到这里。目录名由 adapter 约定，勿改动。
+pages_build_output_dir = ".sveltekit/cloudflare"
+
+# Workers 运行时兼容日期：锁定运行时行为，避免平台默认值随时间漂移。
+compatibility_date = "2025-06-01"
+
+# Node API 兼容层：移植沙箱 src/lib/server/auth.ts 时若使用
+# node:crypto 的 pbkdf2Sync / timingSafeEqual 等 API，必须开启本开关；
+# （jose 本身是纯 WebCrypto 实现，不开也能跑，但保留此项以兼容其他依赖。）
+compatibility_flags = ["nodejs_compat"]
+
+# -----------------------------------------------------------------------------
+# D1：账户与房间元数据（users / rooms / room_members，建表脚本 cloudflare/schema.sql）
+# -----------------------------------------------------------------------------
+[[d1_databases]]
+# 绑定名：代码里统一用它访问
+#   - SvelteKit 端点（+server.ts）：platform.env.DB.prepare(...).bind(...)
+#   - Durable Object 内：this.env.DB.prepare(...).bind(...)
+binding = "DB"
+# 库名：与建库、执行 schema.sql 时的名字一致
+database_name = "nebula"
+# 库 ID：先执行 npx wrangler d1 create nebula，把命令输出里的 database_id
+# 填到下面替换占位符（这是库的唯一标识，不是名字，不能用 "nebula" 代替）。
+database_id = "<部署时用 wrangler d1 create 输出替换>"
+
+# -----------------------------------------------------------------------------
+# Durable Objects：每房间一个实例的实时消息中继（类见 durable-objects/chat-room.ts）
+# -----------------------------------------------------------------------------
+[[durable_objects.bindings]]
+# 绑定名：SvelteKit 端点里用 platform.env.CHAT_ROOM.idFromName(roomId) 取
+# 该房间的 DO 实例——同名 roomId 永远路由到同一实例，天然形成房间广播域。
+name = "CHAT_ROOM"
+# 类名：必须与 src/lib/server/chat-room.ts 里 export class ChatRoom 完全一致，
+# 也必须与下方 [[migrations]] 注册的类名一致。
+class_name = "ChatRoom"
+
+# DO 类迁移：new_sqlite_classes 表示该类使用 SQLite 后端存储
+# （免费版 DO 的存储形态，离线暂存队列用的就是它）。
+# 规则：已发布的 tag 永不修改、永不删除；以后改类名只能追加新 tag（如 v2）。
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ChatRoom"]
+
+# =============================================================================
+# 重要说明 1：把 chat-room.ts 放进 SvelteKit 工程（两条路径，任选其一）
+# -----------------------------------------------------------------------------
+# 背景：官方 adapter-cloudflare 不支持把自定义类导出到 _worker.js（SvelteKit
+# 文档明示 Durable Objects "are not currently supported"），而 wrangler 部署时
+# 又要求入口模块必须导出 [[migrations]] 注册的类，因此需要手动接线：
+#
+# 方式 A（本文件即按此路径，社区已验证可行）：
+#   1) 复制 durable-objects/chat-room.ts 到 SvelteKit 工程
+#      src/lib/server/chat-room.ts（服务端目录，绝不允许被浏览器端代码引用）；
+#   2) 构建后把该类的导出附加到 .sveltekit/cloudflare/_worker.js：
+#      自写 postbuild 脚本（scripts/attach-do.mjs，全文见 cloudflare/DEPLOY.md
+#      部署步骤第 0 步），或使用社区插件 sveltekit-cloudflare-durable-objects；
+#   3) 本文件的 [[durable_objects.bindings]] 与 [[migrations]] 保持不动，
+#      npx wrangler pages deploy 时随 Pages 项目一起生效。
+#
+# 方式 B（Cloudflare Pages 官方文档推荐路径，稳妥备选）：
+#   把 ChatRoom 类部署在一个独立的小 Worker（如 nebula-chat-relay，同样在
+#   免费额度内），[[migrations]] 段移到该 Worker 自己的 wrangler.toml；
+#   Pages 端绑定改为跨脚本写法（增加 script_name，并删除上面的 [[migrations]]）：
+#
+#     [[durable_objects.bindings]]
+#     name = "CHAT_ROOM"
+#     class_name = "ChatRoom"
+#     script_name = "nebula-chat-relay"
+#
+#   若方式 A 在你使用的 wrangler 版本上被拒绝（Pages 官方文档写明
+#   "You cannot create and deploy a Durable Object within a Pages project"，
+#   且要求绑定必须带 script_name），请切换到方式 B，其余代码无需改动。
+# =============================================================================
+
+# =============================================================================
+# 重要说明 2：环境变量 / 密钥（一律不写进本文件，不进仓库）
+# -----------------------------------------------------------------------------
+# 生产环境注入命令（在 SvelteKit 工程根目录执行）：
+#   npx wrangler pages secret put AUTH_SECRET         # 必填：JWT HS256 签名密钥，至少 32 位随机串
+#                                                     #   生成示例：node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+#   npx wrangler pages secret put ADMIN_PASSWORD_HASH # 可选：管理员初始密码哈希（首次启动自动建号用，
+#                                                     #   格式与生成命令见 cloudflare/schema.sql 文末注释）
+#   npx wrangler pages secret put ADMIN_PASSWORD      # 可选：管理员初始密码明文（仅当无法预生成哈希时使用；
+#                                                     #   优先使用 ADMIN_PASSWORD_HASH）
+#   npx wrangler pages secret put INTERNAL_KEY        # 可选：Pages Functions 调用 DO POST /notify 的内部密钥
+#                                                     #   （恒定时间比较，生成方式同 AUTH_SECRET）
+# 本地开发等价物：工程根目录新建 .dev.vars 文件（每行 KEY=VALUE），并加入 .gitignore。
+# 只有非敏感变量才允许通过 [vars] 段写在本文件里。
+# =============================================================================

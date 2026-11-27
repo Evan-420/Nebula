@@ -1,0 +1,96 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// 账户与房间元数据（对应 Cloudflare 版的 D1 表：users / rooms / room_members）。
+// 消息正文绝不入库 —— 只存在于各成员浏览器的 IndexedDB（本地 AES-256-GCM 加密）。
+
+model User {
+  id           String       @id @default(cuid())
+  username     String       @unique
+  passwordHash String // pbkdf2$<iterations>$<salt-b64url>$<hash-b64url>
+  role         String       @default("user") // "admin" | "user"
+  disabled     Boolean      @default(false)
+  // 自定义头像：data URL（客户端先压缩到 96px 再上传，服务端限制体积）。
+  // 空字符串 = 未设置（前端回退到首字母星环）。
+  avatar       String       @default("")
+  // 星友码（SX-XXXXXX）：加星友的可选通道之一；注册/首次登录时惰性生成
+  friendCode   String?      @unique
+  createdAt    DateTime     @default(now())
+  createdRooms Room[]       @relation("RoomCreator")
+  memberships  RoomMember[]
+}
+
+// 房间邀请（被邀人同意制）：普通用户添加/邀请成员 → pending 等对方同意；
+// 管理员添加不限制（直接成为成员，不产生本表记录）。
+model RoomInvitation {
+  id          String    @id @default(cuid())
+  roomId      String
+  userId      String // 被邀请人
+  byUserId    String // 邀请发起人
+  status      String    @default("pending") // "pending" | "accepted" | "rejected"
+  createdAt   DateTime  @default(now())
+  respondedAt DateTime?
+  @@unique([roomId, userId])
+  @@index([userId])
+}
+
+// 星友关系（双方同意制）：requester 发起，addressee 处理；管理员发起直接 accepted。
+model Friendship {
+  id          String    @id @default(cuid())
+  requesterId String
+  addresseeId String
+  status      String    @default("pending") // "pending" | "accepted"
+  createdAt   DateTime  @default(now())
+  respondedAt DateTime?
+  @@unique([requesterId, addresseeId])
+  @@index([addresseeId])
+  @@index([requesterId])
+}
+
+// 注册码：仅存 SHA-256 哈希（明文只在生成响应中出现一次）；
+// 支持次数上限 / 过期时间 / 提示语；消费经条件自增原子完成（防并发超用）。
+model RegistrationCode {
+  id        String    @id @default(cuid())
+  codeHash  String    @unique // sha256(规范化后的注册码)
+  hint      String    @default("") // 注册页展示的提示语（明文，非机密）
+  maxUses   Int       @default(1) // 可用次数（人数）
+  uses      Int       @default(0) // 已用次数
+  expiresAt DateTime? // 过期时间（null = 永不过期）
+  revoked   Boolean   @default(false)
+  createdAt DateTime  @default(now())
+  createdBy String    @default("admin")
+}
+
+model Room {
+  id             String       @id @default(cuid())
+  name           String
+  // 房间类型："group" 普通房间（房间码可加入）；"dm" 星友私人对话（仅双方成员，
+  // 无房间码，随星友关系建立/解除，不可改名/拉人/解散）
+  kind           String       @default("group")
+  // 房间码：创建时由服务端随机生成（NB-XXXXXX），成员可凭码加入；dm 房间恒为空
+  joinCode       String       @unique @default("")
+  // 房间公告（仅元数据；由房主维护，经 rooms 接口分发给成员）
+  announcement   String?
+  announcementBy String?
+  announcementAt DateTime?
+  creatorId      String
+  creator        User         @relation("RoomCreator", fields: [creatorId], references: [id])
+  createdAt      DateTime     @default(now())
+  memberships    RoomMember[]
+}
+
+model RoomMember {
+  roomId  String
+  userId  String
+  room    Room   @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([roomId, userId])
+  @@index([userId])
+}

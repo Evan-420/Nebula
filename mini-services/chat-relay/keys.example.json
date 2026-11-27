@@ -1,0 +1,5 @@
+{
+  "AUTH_SECRET": "与主应用 config/nebula-keys.json 的 AUTH_SECRET 保持同值",
+  "INTERNAL_KEY": "与主应用 config/nebula-keys.json 的 INTERNAL_KEY 保持同值",
+  "APP_ORIGIN_URL": "http://127.0.0.1:3000"
+}

@@ -1,0 +1,12 @@
+{
+  "AUTH_SECRET": "用 randomBytes(32).toString('hex') 生成，主应用与 chat-relay 保持同值",
+  "INTERNAL_KEY": "用 randomBytes(24).toString('hex') 生成，主应用与 chat-relay 保持同值",
+  "ADMIN_USERNAME": "admin",
+  "ADMIN_PASSWORD": "首次启动自动种子化的管理员密码（至少 8 位）",
+  "RELAY_INTERNAL_URL": "http://127.0.0.1:3001",
+  "CARRIER_SECRET": "文件中转存储的签名密钥（HS256 JWT），仅服务端使用",
+  "CARRIER_UPLOAD_ENDPOINT": "文件中转存储的上传端点（https://...）",
+  "TURNSTILE_SITE_KEY": "",
+  "TURNSTILE_SECRET_KEY": "",
+  "ADMIN_TOKEN": ""
+}

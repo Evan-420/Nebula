@@ -1,0 +1,7 @@
+{
+  "name": "chat-relay",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "bun --hot index.ts" },
+  "dependencies": { "socket.io": "^4.8.1", "jose": "^5.9.6" }
+}
